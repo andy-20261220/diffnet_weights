@@ -1,0 +1,115 @@
+name: Download DiffNet weights
+
+# 手动触发：Actions 页面 -> Download DiffNet weights -> Run workflow
+# GitHub 的海外机器从 Google Drive 下载官方权重，发布为 Release asset。
+# 三个权重任选其一；本 Demo 推荐 docprotocol（512 输入，纯 CPU 可用）。
+on:
+  workflow_dispatch:
+    inputs:
+      weight:
+        description: "选择要下载的 DiffNet 权重"
+        required: true
+        type: choice
+        default: docprotocol
+        options:
+          - docprotocol
+          - tdoc
+          - mix1536
+
+permissions:
+  contents: write
+
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: 确定权重文件信息
+        id: info
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${{ inputs.weight }}" in
+            docprotocol)
+              echo "file_id=1DOOQA008FJaFzDGmEAIcysshBXl3L3Xw" >> "$GITHUB_OUTPUT"
+              echo "file_name=diffnet_docprotocol.safetensors" >> "$GITHUB_OUTPUT"
+              echo "input_size=512" >> "$GITHUB_OUTPUT"
+              ;;
+            tdoc)
+              echo "file_id=1QTxjOGUeeG-0PQv6W6MmhhhdPIvy-fwP" >> "$GITHUB_OUTPUT"
+              echo "file_name=diffnet_tdoc.safetensors" >> "$GITHUB_OUTPUT"
+              echo "input_size=768" >> "$GITHUB_OUTPUT"
+              ;;
+            mix1536)
+              echo "file_id=1I2YsOh8gJNp10ZM0vZx0jrIoYJKQeOPg" >> "$GITHUB_OUTPUT"
+              echo "file_name=1536_mix.safetensors" >> "$GITHUB_OUTPUT"
+              echo "input_size=1536" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
+
+      - name: 设置 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: 安装 gdown
+        run: pip install --quiet gdown
+
+      - name: 下载权重（失败自动重试 3 次）
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p weights
+          FILE_ID="${{ steps.info.outputs.file_id }}"
+          FILE_NAME="${{ steps.info.outputs.file_name }}"
+          URL="https://drive.google.com/uc?id=${FILE_ID}"
+          for i in 1 2 3; do
+            echo "===== 第 $i / 3 次尝试下载 $FILE_NAME ====="
+            if gdown "$URL" -O "weights/$FILE_NAME" --no-cookies; then
+              if [ -s "weights/$FILE_NAME" ]; then
+                echo "下载完成，文件大小 $(stat -c%s "weights/$FILE_NAME") bytes"
+                break
+              fi
+            fi
+            echo "第 $i 次失败，清理后重试..."
+            rm -f "weights/$FILE_NAME"
+            sleep 10
+          done
+          test -s "weights/$FILE_NAME" || { echo "三次均失败，请检查 Google Drive 链接"; exit 1; }
+
+      - name: 校验文件
+        shell: bash
+        run: |
+          set -euo pipefail
+          FILE_NAME="${{ steps.info.outputs.file_name }}"
+          ls -lh "weights/$FILE_NAME"
+          SIZE=$(stat -c%s "weights/$FILE_NAME")
+          echo "文件大小: $SIZE bytes ($(( SIZE / 1024 / 1024 )) MB)"
+          if [ "$SIZE" -lt 100000000 ]; then
+            echo "文件过小（<100MB），可能下载不完整或被 Google 拦截"
+            exit 1
+          fi
+          echo "校验通过"
+
+      - name: 发布为 Release asset
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: diffnet-${{ inputs.weight }}
+          name: DiffNet ${{ inputs.weight }} weights
+          body: |
+            由 GitHub Actions 从 DiffNet 官方 Google Drive 分享中转下载。
+
+            - 文件：`${{ steps.info.outputs.file_name }}`
+            - 原生输入尺寸：`${{ steps.info.outputs.input_size }}`
+            - 官方仓库：https://github.com/Mohamed-Dhouib/DiffNet
+
+            下载后放到本项目 `weights/` 目录即可启用 DiffNet。
+          files: weights/${{ steps.info.outputs.file_name }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 输出下载信息
+        shell: bash
+        run: |
+          echo "权重已发布到 Release: diffnet-${{ inputs.weight }}"
+          echo "本地下载后放到: weights/${{ steps.info.outputs.file_name }}"
